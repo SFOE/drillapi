@@ -18,8 +18,8 @@ ground_control_point:
   - 3
   - Géothermie sur nappe (système ouvert)
 cantonal_energy_service_url: https://www.ge.ch/gestion-du-sous-sol
-wms_url: https://app2.ge.ch/tergeoservices/rest/services/Hosted/GOL_EXPLOITATION_GEOTHERMIE/MapServer/WmsServer
-query_url: https://app2.ge.ch/tergeoservices/rest/services/Hosted/GOL_EXPLOITATION_GEOTHERMIE/FeatureServer
+wms_url: https://vector.sitg.ge.ch/arcgis/services/GOL_EXPLOITATION_GEOTHERMIE/MapServer/WMSServer
+query_url: https://vector.sitg.ge.ch/arcgis/rest/services/GOL_EXPLOITATION_GEOTHERMIE/FeatureServer
 thematic_geoportal_url: https://map.sitg.ge.ch/app/?mapresources=GEOTHERMIE
 legend_url: ''
 info_format: arcgis/json
@@ -27,7 +27,7 @@ bbox_delta: 10
 style: ''
 layers:
 - name: GOL_EXPLOITATION_GEOTHERMIE
-  property_name: secteur
+  property_name: SECTEUR
   property_values:
   - name: Sondes géothermiques verticales (système fermé)
     target_harmonized_value: 1
