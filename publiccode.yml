@@ -3,8 +3,8 @@ name: drillapi
 applicationSuite: drillcheck
 url: https://github.com/SFOE/drillapi
 isBasedOn: https://fastapi.tiangolo.com/
-softwareVersion: v0.2.9
-releaseDate: 2026-12-10
+softwareVersion: v0.2.10
+releaseDate: 2026-12-16
 platforms:
   - web
 categories:
