@@ -11,6 +11,57 @@ from ..models.models import GroundCategory
 
 logger = logging.getLogger(__name__)
 
+# Timeouts for cantonal geoservices.
+# The connect timeout is kept short on purpose: some cantonal geoservices (e.g.
+# BE) silently drop connections coming from outside Switzerland (our Lambda runs
+# in eu-central-1). Without a short connect timeout the request hangs for ~16s,
+# which exceeds the frontend timeout and is then shown as an *application* error
+# instead of a *cantonal geoservice* error (harmonized_value 98).
+CANTONAL_GEOSERVICE_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+
+# HTTP status codes typically returned by WAF / geo-blocking rules.
+_ACCESS_DENIED_STATUS_CODES = frozenset({401, 403, 451})
+
+
+def describe_geoservice_error(error: Exception) -> str:
+    """Return a human-readable, cause-specific description of a geoservice failure.
+
+    Used in ``result_detail.detail`` so that operators (and the checker) can tell
+    an unreachable / geo-blocked service apart from a slow or broken one.
+    """
+    if isinstance(error, httpx.ConnectTimeout | httpx.ConnectError):
+        return (
+            "Cantonal geoservice unreachable (connection failed). The service may "
+            f"block requests from outside Switzerland: {error}"
+        )
+    if isinstance(error, httpx.TimeoutException):
+        return f"Cantonal geoservice did not respond in time: {error}"
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        if status in _ACCESS_DENIED_STATUS_CODES:
+            return (
+                f"Cantonal geoservice denied access (HTTP {status}). The service may "
+                "block requests from outside Switzerland."
+            )
+        return f"Cantonal geoservice returned an error (HTTP {status})."
+    if isinstance(error, HTTPException):
+        return f"Cantonal geoservice returned an invalid response: {error.detail}"
+    if isinstance(error, ValueError | TypeError | KeyError):
+        return f"Cantonal geoservice returned an invalid response: {error}"
+    return f"Cantonal geoservice request failed: {error}"
+
+
+def _geoservice_unavailable(error: Exception, full_url: str) -> dict:
+    """Build the standard 'cantonal geoservice unavailable' result."""
+    error_message = describe_geoservice_error(error)
+    logger.error("%s — URL: %s", error_message, full_url)
+    return {
+        "features": [],
+        "full_url": full_url,
+        "error": error_message,
+        "geoservice_unavailable": True,
+    }
+
 
 # STRING NORMALIZATION
 def normalize_string(value: str) -> str:
@@ -190,7 +241,7 @@ async def fetch_features_for_point(coord_x: float, coord_y: float, config: dict)
     full_url = ""
     error_message = None
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=CANTONAL_GEOSERVICE_TIMEOUT) as client:
         # ESRI REST
         if "arcgis" in info_format:
             for layer in config["layers"]:
@@ -218,14 +269,7 @@ async def fetch_features_for_point(coord_x: float, coord_y: float, config: dict)
                     data = resp.json()
                     features = data.get("features") or []
                 except (httpx.HTTPError, json.JSONDecodeError, KeyError) as e:
-                    error_message = f"WMS request failed: {e}"
-                    logger.error("%s — URL: %s", error_message, full_url or esri_url)
-                    return {
-                        "features": [],
-                        "full_url": full_url or esri_url,
-                        "error": error_message,
-                        "geoservice_unavailable": True,
-                    }
+                    return _geoservice_unavailable(e, full_url or esri_url)
 
         # WFS GetFeature
         #
@@ -293,30 +337,17 @@ async def fetch_features_for_point(coord_x: float, coord_y: float, config: dict)
                     urls.append(this_url)
                     resp.raise_for_status()
                 except (httpx.HTTPError, httpx.StreamError) as e:
-                    error_message = f"WFS request failed: {e}"
-                    logger.error("%s — URL: %s", error_message, this_url or query_url)
-                    return {
-                        "features": [],
-                        "full_url": this_url or query_url,
-                        "error": error_message,
-                        "geoservice_unavailable": True,
-                    }
+                    return _geoservice_unavailable(e, this_url or query_url)
 
                 try:
                     for feature in _parse_wfs_features(resp.content):
                         feature["layerName"] = layer_name
                         features.append(feature)
-                except HTTPException:
-                    raise
-                except (ValueError, TypeError) as e:
-                    error_message = f"Failed to parse WFS response: {e}"
-                    logger.error("%s — URL: %s", error_message, this_url)
-                    return {
-                        "features": [],
-                        "full_url": this_url,
-                        "error": error_message,
-                        "geoservice_unavailable": True,
-                    }
+                except (HTTPException, ValueError, TypeError) as e:
+                    # Invalid XML (HTTPException), service exception report
+                    # (ValueError), etc. An unparseable answer — such as an HTML
+                    # block page from a WAF — is a cantonal problem, not ours.
+                    return _geoservice_unavailable(e, this_url)
 
             return {
                 "features": features,
@@ -362,14 +393,7 @@ async def fetch_features_for_point(coord_x: float, coord_y: float, config: dict)
                 full_url = str(resp.request.url)
                 resp.raise_for_status()
             except (httpx.HTTPError, httpx.StreamError) as e:
-                error_message = f"WMS request failed: {e}"
-                logger.error("%s — URL: %s", error_message, full_url or query_url)
-                return {
-                    "features": [],
-                    "full_url": full_url or query_url,
-                    "error": error_message,
-                    "geoservice_unavailable": True,
-                }
+                return _geoservice_unavailable(e, full_url or query_url)
 
         try:
             features = parse_wms_getfeatureinfo(
@@ -382,18 +406,12 @@ async def fetch_features_for_point(coord_x: float, coord_y: float, config: dict)
                 "error": error_message,
             }
 
-        except HTTPException:
-            # Re-raise genuine internal errors (e.g., invalid JSON/XML from parse_wms_getfeatureinfo)
-            raise
-        except (ValueError, TypeError, KeyError) as e:
-            error_message = f"Failed to parse WMS or ESRI REST response: {e}"
-            logger.error("%s — URL: %s", error_message, full_url)
-            return {
-                "features": [],
-                "full_url": full_url,
-                "error": error_message,
-                "geoservice_unavailable": True,
-            }
+        except (HTTPException, ValueError, TypeError, KeyError) as e:
+            # parse_wms_getfeatureinfo raises HTTPException for invalid JSON/XML.
+            # The body comes from the cantonal geoservice (e.g. an HTML error or
+            # geo-blocking page served with HTTP 200), so report it as a cantonal
+            # geoservice problem (98) rather than an application error (500).
+            return _geoservice_unavailable(e, full_url)
 
 
 # PARSE WMS or REST responses

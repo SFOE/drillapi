@@ -2,119 +2,16 @@
 # Used by aws-actions/vulnerability-scan-github-action-for-amazon-inspector
 # (invoked via SFOE-prometheon/github-terraform-workflows ecr-build-scan-push.yml)
 #
-# Every entry below is a third-party OS package or embedded binary inside the
-# AWS Lambda base image public.ecr.aws/lambda/python:3.14 (AL2023), or the
-# dev-only Alpine image. None are vulnerabilities in drillapi's own code, and
-# none are patchable by us directly — all are blocked on upstream (AWS's AL2023
-# repo, or the curl/rpm/glibc/aws-lambda-rie maintainers) shipping a fixed
-# package. `dnf upgrade --refresh` is already run in Dockerfile.lambda; re-check
-# it on every dependency bump and remove an entry once a patch actually lands.
+# Format: one CVE / GHSA / ALAS ID per line, optional inline "# reason".
+# Only add an entry after it has been analysed and explicitly approved; every
+# entry must name the affected package and why it is not exploitable here.
+# Re-check on every dependency / base-image bump and remove entries once a
+# patch lands.
 #
-# Full verification methodology (exact commands run, raw output, filesystem
-# checks) is intentionally kept out of this public file to avoid publishing a
-# ready-made reconnaissance map alongside a public base image. The complete
-# writeup is maintained privately as a draft GitHub Security Advisory:
-# GHSA-9gx6-3c8f-2873 (repo collaborators only — not public, not published).
-
-# --- aws-lambda-rie (/usr/local/bin/aws-lambda-rie) ---
-# Local-testing-only binary; replaced entirely by AWS's runtime supervisor in
-# a deployed Lambda. Never loaded in production regardless of CVE/CVSS.
-GHSA-rjr7-jggh-pgcp  # go-chi IP spoofing — RIE only
-GHSA-9g5q-2w5x-hmxf  # go-chi IP spoofing — RIE only
-GHSA-3fxj-6jh8-hvhx  # go-chi IP spoofing — RIE only
-CVE-2026-39824       # golang.org/x/sys, Windows-only — RIE only
-CVE-2026-78663       # go_toolchain QUIC DoS (critical) — RIE only
-CVE-2026-97032       # go_toolchain race condition — RIE only
-CVE-2026-78669       # go_toolchain resource exhaustion — RIE only
-CVE-2026-78667       # go_toolchain resource exhaustion — RIE only
-CVE-2026-97031       # go_toolchain resource exhaustion — RIE only
-CVE-2026-78659       # go_toolchain resource exhaustion — RIE only
-CVE-2026-56866        # go_toolchain resource exhaustion — RIE only
-CVE-2026-78660        # go_toolchain resource exhaustion — RIE only
-CVE-2026-94439        # go_toolchain resource exhaustion — RIE only
-CVE-2026-94440        # go_toolchain resource exhaustion — RIE only
-CVE-2026-94448        # go_toolchain request smuggling (medium) — RIE only
-CVE-2026-97030        # go_toolchain request smuggling (medium) — RIE only
-CVE-2026-111943       # go_toolchain cert validation — RIE only
-CVE-2026-114437       # go-chi trust boundary — RIE only
-CVE-2026-97054         # go_toolchain, next patch level — RIE only
-
-# --- libxml2 (AL2023 system package; fix needed: .0.20 -> .0.21) ---
-# Not used at runtime: app parsing goes through lxml's own bundled libxml2.
-CVE-2026-74860  # heap buffer overflow — unused system libxml2
-CVE-2026-86140  # buffer overflow — unused system libxml2
-CVE-2026-86138  # integer overflow — unused system libxml2
-CVE-2026-86144  # unsafe reflection-equivalent issue — unused system libxml2
-CVE-2026-86142  # heap buffer overflow — unused system libxml2
-CVE-2026-86143  # integer overflow — unused system libxml2
-CVE-2026-86137  # out-of-bounds read (medium) — unused system libxml2
-CVE-2026-76781  # NULL pointer dereference (medium) — unused system libxml2
-
-# --- rpm / rpm-libs (AL2023 system package; fix needed: .0.7 -> .0.8) ---
-# Build-time package manager only; never invoked by the running handler.
-CVE-2026-78367   # command injection — build-time tool only
-CVE-2026-84233   # OS command injection — build-time tool only
-CVE-2026-84837   # OS command injection (high) — build-time tool only
-CVE-2026-95519   # OS command injection (high) — build-time tool only
-CVE-2026-103242  # heap buffer overflow (high) — build-time tool only
-
-# --- pcre2 / pcre2-syntax (AL2023 system package; fix needed: .0.3 -> .0.4) ---
-# Only pulled in by libselinux; unrelated to request handling.
-CVE-2026-89161   # ReDoS / improper handling — unused, libselinux-only dependency
-CVE-2026-86145   # heap buffer overflow — unused, libselinux-only dependency
-CVE-2026-103111  # buffer overflow — unused, libselinux-only dependency
-CVE-2026-89160   # out-of-bounds read — unused, libselinux-only dependency
-CVE-2026-89156   # out-of-bounds read — unused, libselinux-only dependency
-
-# --- curl-minimal / libcurl-minimal (AL2023 system package; fix needed: .0.1 -> .0.4) ---
-# App's HTTP client is httpx, which does not link against libcurl.
-CVE-2026-80230  # cert/auth handling — unused system libcurl
-CVE-2026-92392  # use-after-free — unused system libcurl
-CVE-2026-19931  # HTTP connection reuse / auth confusion (critical, public exploit) — unused system libcurl
-CVE-2026-18924  # use-after-free (critical, public exploit) — unused system libcurl
-
-# --- glibc / glibc-common / glibc-minimal-langpack (AL2023 system package; fix needed: .0.5 -> .0.6) ---
-# glibc IS genuinely loaded by the app, unlike the packages above. This finding
-# is accepted for a narrower reason specific to its precondition — see the
-# private advisory for the verification evidence.
-CVE-2026-86805  # ld.so $ORIGIN TOCTOU privilege escalation (high, local-attacker + setuid/setgid target required)
-
-# --- krb5-libs (AL2023 system package; fix needed: .0.1 -> .0.2) ---
-# No Kerberos/GSSAPI code path anywhere in the app.
-ALAS2023-2026-3182  # unspecified (Amazon Inspector advisory) — unused system krb5-libs
-
-# --- openssl (AL2023 system package; fix needed: .0.1 -> .0.3) ---
-# Genuinely used for every outbound HTTPS call. Each entry below is accepted
-# per a SPECIFIC unused feature path (QUIC, DTLS, CMP, mid-handshake SNI swap,
-# SM2 signing, or a narrow/bounded blast radius for CRLDP) — not a blanket
-# "library unreachable" claim. See the private advisory for the per-CVE path.
-CVE-2026-75804  # QUIC flow control — feature unused (httpx/httpcore is TCP-only)
-CVE-2026-84784  # QUIC connection-ID backlog — feature unused
-CVE-2026-54873  # QUIC fragment metadata DoS — feature unused
-CVE-2026-42772  # QUIC fragment reassembly DoS — feature unused
-CVE-2026-35191  # QUIC amplification credit (low) — feature unused
-CVE-2026-84782  # DTLS retransmission buffer — feature unused (TCP-only client)
-CVE-2026-75806  # DTLS AEAD record DoS — feature unused (TCP-only client)
-CVE-2026-75805  # CMP client NULL deref — feature unused
-CVE-2026-72897  # mid-handshake SSL_CTX swap — feature unused (no TLS server)
-CVE-2026-54872  # EC/SM2 timing side-channel — feature unused (no signing)
-CVE-2026-35189  # CRLDP heap allocation DoS — narrow/bounded, see private advisory
-
-# --- ca-certificates (AL2023 system package; fix needed: .0.3 -> .0.4) ---
-# httpx passes a non-empty cafile (certifi's bundle), so the OS ca-certificates
-# store is never loaded (verified against cpython's ssl module source).
-CVE-2026-113470  # improper certificate validation — unused system ca-certificates store
+# Full verification methodology is kept privately in draft GitHub Security
+# Advisory GHSA-9gx6-3c8f-2873 (repo collaborators only).
 #
-# CVE-2026-114406 (ca-certificates, CRITICAL, CWE-295, fix needed: .0.4 -> .0.5):
-# the eMudhra intermediate-CA key compromise (Oct 2026) — a MITM could present a
-# cert signed by the compromised root that the OS trust store still trusts. This
-# is a trust-store CONTENT issue, not an unreachable code path, so it is accepted
-# on a different (stronger) basis than the sibling entry above: the app's only
-# outbound TLS (httpx in services/processing.py, default verify=True, no custom
-# SSLContext/cafile anywhere) trusts CERTIFI's bundle, not the OS store — and
-# certifi (pinned >=2026.10.19, resolved 2026.10.23) has already removed the
-# compromised eMudhra roots. So the bad certs are rejected regardless of the OS
-# store's state. The certifi pin is the actual mitigation and MUST stay current.
-# Explicitly reviewed and signed off as a critical (not auto-suppressed by
-# association). Remove once AWS ships the patched RPM (.0.5).
-CVE-2026-114406  # ca-certificates eMudhra CA compromise (CRITICAL) — accepted: app trusts certifi's bundle (eMudhra already removed), not the OS store
+# 2026-12-16: all previous entries removed. The rebuilt image ships patched
+# AL2023 packages (libxml2, rpm, pcre2, curl, glibc, krb5, openssl,
+# ca-certificates) and a refreshed aws-lambda-rie, past the "fix needed"
+# versions recorded for those entries.

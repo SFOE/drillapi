@@ -10,7 +10,8 @@ What does this [FastAPI](https://fastapi.tiangolo.com/) project do ?
 - take x/y coordinates in EPSG:2056 on route ```/v1/x/y```
 - find in which canton the coordinates are and retrieve specific geoservice configuration
 - send request to corresponding cantonal geoservices, depending on location
-- process and reclass the results (1: OK, 2: With restriction, 3: Forbidden, 4: Unknown or Service Error)
+- process and reclass the results (1: OK, 2: With restriction, 3: Forbidden, 4: Unknown, 5: Canton not available, 6: Not in Switzerland, 98: Cantonal geoservice unavailable)
+- cantonal geoservice failures (unreachable, timeout, HTTP error, invalid response, or geo-blocking of requests from outside Switzerland, e.g. BE) are returned as HTTP 200 with `harmonized_value=98`, the cause in `result_detail.detail`, and the full `canton_config` so the frontend can link to the cantonal geoportal and energy service
 - return reponse used by [drill-frontend](https://github.com/sfOE/drill-frontend) vuejs web app
 
 ## Run

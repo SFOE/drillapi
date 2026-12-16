@@ -153,3 +153,119 @@ def test_canton_preserved_in_geoservice_failure(client):
     assert payload["canton_config"]["name"] == "JU"
     assert payload["canton_config"]["cantonal_energy_service_url"] is not None
     assert payload["ground_category"]["harmonized_value"] == 98
+
+
+# --- Geo-blocking (cantonal geoservices refusing requests from outside CH) ---
+#
+# BE drops connections coming from outside Switzerland (our Lambda runs in
+# eu-central-1). These cases must surface as a cantonal geoservice problem (98),
+# with the canton config (energy service / geoportal links) preserved, and
+# never as an application error (HTTP 500 -> "Application error" in frontend).
+
+BE_COORDS = (2599525, 1201544)
+BE_WMS_URL = (
+    "https://www.geoservice.apps.be.ch/geoservice3/services/a42geo/"
+    "of_utilitiescommunication01_de_ms_wms/MapServer/WMSServer"
+)
+
+
+def _assert_cantonal_failure(payload: dict, canton: str):
+    assert payload["canton"] == canton
+    assert payload["ground_category"]["harmonized_value"] == 98
+    assert payload["ground_category"]["source_values"] == "geoservice unavailable"
+    assert payload["result_detail"]["message"] == "External geoservice unavailable"
+    # Links the frontend shows to the user must be present
+    assert payload["canton_config"]["cantonal_energy_service_url"].startswith(
+        "https://"
+    )
+    assert payload["canton_config"]["thematic_geoportal_url"].startswith("https://")
+
+
+@respx.mock
+def test_geoblocked_connection_dropped_returns_98(client):
+    """A dropped/refused connection (BE geo-blocking) returns 98 with a clear detail."""
+    _mock_canton_identify("BE")
+    respx.get(BE_WMS_URL).mock(
+        side_effect=httpx.ConnectError("All connection attempts failed")
+    )
+
+    response = client.get(f"/v1/drill-category/{BE_COORDS[0]}/{BE_COORDS[1]}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    _assert_cantonal_failure(payload, "BE")
+    assert "outside Switzerland" in payload["result_detail"]["detail"]
+
+
+@respx.mock
+def test_geoblocked_connect_timeout_returns_98(client):
+    """A connection that hangs (packets silently dropped) returns 98."""
+    _mock_canton_identify("BE")
+    respx.get(BE_WMS_URL).mock(side_effect=httpx.ConnectTimeout("timed out"))
+
+    response = client.get(f"/v1/drill-category/{BE_COORDS[0]}/{BE_COORDS[1]}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    _assert_cantonal_failure(payload, "BE")
+    assert "unreachable" in payload["result_detail"]["detail"]
+
+
+@respx.mock
+def test_geoblocked_http_403_returns_98(client):
+    """An HTTP 403 from a WAF / geo-blocking rule returns 98 with 'denied access'."""
+    _mock_canton_identify("BE")
+    respx.get(BE_WMS_URL).mock(
+        return_value=httpx.Response(403, text="<html>Access denied</html>")
+    )
+
+    response = client.get(f"/v1/drill-category/{BE_COORDS[0]}/{BE_COORDS[1]}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    _assert_cantonal_failure(payload, "BE")
+    assert "HTTP 403" in payload["result_detail"]["detail"]
+    assert "outside Switzerland" in payload["result_detail"]["detail"]
+
+
+@respx.mock
+def test_html_block_page_with_http_200_returns_98(client):
+    """An HTML block page served with HTTP 200 (invalid GeoJSON) returns 98, not 500."""
+    _mock_canton_identify("BE")
+    respx.get(BE_WMS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            text="<html><body>Request blocked</body></html>",
+            headers={"Content-Type": "text/html"},
+        )
+    )
+
+    response = client.get(f"/v1/drill-category/{BE_COORDS[0]}/{BE_COORDS[1]}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    _assert_cantonal_failure(payload, "BE")
+    assert "invalid response" in payload["result_detail"]["detail"]
+
+
+@respx.mock
+def test_invalid_xml_from_wms_returns_98(client):
+    """Unparseable GML from a cantonal WMS returns 98, not 500."""
+    _mock_canton_identify("JU")
+    respx.get("https://geoservices.jura.ch/wms").mock(
+        return_value=httpx.Response(200, text="<html>Maintenance</html><<")
+    )
+
+    response = client.get("/v1/drill-category/2574738/1249285")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ground_category"]["harmonized_value"] == 98
+    assert "invalid response" in payload["result_detail"]["detail"]
+
+
+def test_cantonal_connect_timeout_is_short():
+    """Unreachable services must fail well below the frontend's request timeout."""
+    from drillapi.services.processing import CANTONAL_GEOSERVICE_TIMEOUT
+
+    assert CANTONAL_GEOSERVICE_TIMEOUT.connect <= 5.0
