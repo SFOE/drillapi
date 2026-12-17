@@ -20,6 +20,7 @@ jobs:
       ecr-repository: drillapi
       image-tag: latest
       aws-region: eu-central-1
+      image-manifest-only: true
     secrets:
       aws-role: ${{ secrets.SFOE_DRILLAPI_PIPELINE_ROLE_DEV }}
 
@@ -32,6 +33,7 @@ jobs:
       ecr-repository: drillapi
       image-tag: ${{ github.event.release.tag_name }}
       aws-region: eu-central-1
+      image-manifest-only: true
     secrets:
       aws-role: ${{ secrets.SFOE_DRILLAPI_PIPELINE_ROLE_DEV }}
 
@@ -44,6 +46,7 @@ jobs:
       ecr-repository: drillapi
       image-tag: ${{ github.event.release.tag_name }}
       aws-region: eu-central-1
+      image-manifest-only: true
     secrets:
       aws-role: ${{ secrets.SFOE_DRILLAPI_PIPELINE_ROLE_PROD }}
 
