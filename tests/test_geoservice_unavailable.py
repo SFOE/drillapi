@@ -269,3 +269,84 @@ def test_cantonal_connect_timeout_is_short():
     from drillapi.services.processing import CANTONAL_GEOSERVICE_TIMEOUT
 
     assert CANTONAL_GEOSERVICE_TIMEOUT.connect <= 5.0
+
+
+# --- ArcGIS REST errors returned as HTTP 200 (e.g. GE: service moved/removed) ---
+
+GE_QUERY_URL = (
+    "https://vector.sitg.ge.ch/arcgis/rest/services/"
+    "GOL_EXPLOITATION_GEOTHERMIE/FeatureServer/0/query"
+)
+GE_COORDS = (2510785, 1121097)
+
+
+@respx.mock
+def test_esri_error_body_with_http_200_returns_98(client):
+    """ArcGIS 'service not found' (HTTP 200 + error body) must be 98, not 4/Success."""
+    _mock_canton_identify("GE")
+    respx.get(GE_QUERY_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "error": {
+                    "code": 404,
+                    "message": "Service Hosted/GOL_EXPLOITATION_GEOTHERMIE/MapServer not found ",
+                    "details": [],
+                }
+            },
+        )
+    )
+
+    response = client.get(f"/v1/drill-category/{GE_COORDS[0]}/{GE_COORDS[1]}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["canton"] == "GE"
+    assert payload["ground_category"]["harmonized_value"] == 98
+    assert payload["result_detail"]["message"] == "External geoservice unavailable"
+    assert "ArcGIS 404" in payload["result_detail"]["detail"]
+    assert "not found" in payload["result_detail"]["detail"]
+    assert payload["canton_config"]["cantonal_energy_service_url"].startswith(
+        "https://"
+    )
+
+
+@respx.mock
+def test_esri_valid_empty_result_is_still_unknown(client):
+    """A valid answer with no feature is not an error: category 4 (unknown)."""
+    _mock_canton_identify("GE")
+    respx.get(GE_QUERY_URL).mock(
+        return_value=httpx.Response(200, json={"features": []})
+    )
+
+    response = client.get(f"/v1/drill-category/{GE_COORDS[0]}/{GE_COORDS[1]}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ground_category"]["harmonized_value"] == 4
+    assert payload["result_detail"]["message"] == "Success"
+
+
+@respx.mock
+def test_esri_ge_sector_maps_to_category(client):
+    """A SECTEUR attribute from the SITG layer maps through the GE config."""
+    _mock_canton_identify("GE")
+    respx.get(GE_QUERY_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "features": [
+                    {
+                        "attributes": {
+                            "SECTEUR": "Sondes géothermiques verticales (système fermé)"
+                        }
+                    }
+                ]
+            },
+        )
+    )
+
+    response = client.get(f"/v1/drill-category/{GE_COORDS[0]}/{GE_COORDS[1]}")
+
+    assert response.status_code == 200
+    assert response.json()["ground_category"]["harmonized_value"] == 1
