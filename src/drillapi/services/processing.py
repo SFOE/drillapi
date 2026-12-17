@@ -23,6 +23,19 @@ CANTONAL_GEOSERVICE_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 _ACCESS_DENIED_STATUS_CODES = frozenset({401, 403, 451})
 
 
+class EsriServiceError(Exception):
+    """An ArcGIS REST service answered HTTP 200 with an ``{"error": ...}`` body."""
+
+    def __init__(self, error: object):
+        if isinstance(error, dict):
+            self.code = error.get("code")
+            self.message = str(error.get("message") or "").strip()
+        else:
+            self.code = None
+            self.message = str(error)
+        super().__init__(f"ArcGIS error {self.code}: {self.message}")
+
+
 def describe_geoservice_error(error: Exception) -> str:
     """Return a human-readable, cause-specific description of a geoservice failure.
 
@@ -44,6 +57,11 @@ def describe_geoservice_error(error: Exception) -> str:
                 "block requests from outside Switzerland."
             )
         return f"Cantonal geoservice returned an error (HTTP {status})."
+    if isinstance(error, EsriServiceError):
+        return (
+            f"Cantonal geoservice reported an error (ArcGIS {error.code}): "
+            f"{error.message}. The service may have been moved or removed."
+        )
     if isinstance(error, HTTPException):
         return f"Cantonal geoservice returned an invalid response: {error.detail}"
     if isinstance(error, ValueError | TypeError | KeyError):
@@ -267,8 +285,19 @@ async def fetch_features_for_point(coord_x: float, coord_y: float, config: dict)
                     resp.raise_for_status()
 
                     data = resp.json()
+                    # ArcGIS reports failures (service not found, invalid query,
+                    # token required, ...) as HTTP 200 with an {"error": {...}}
+                    # body. Without this check they were read as "no feature at
+                    # this location" and surfaced as category 4 (unknown).
+                    if isinstance(data, dict) and "error" in data:
+                        raise EsriServiceError(data["error"])
                     features = data.get("features") or []
-                except (httpx.HTTPError, json.JSONDecodeError, KeyError) as e:
+                except (
+                    httpx.HTTPError,
+                    json.JSONDecodeError,
+                    KeyError,
+                    EsriServiceError,
+                ) as e:
                     return _geoservice_unavailable(e, full_url or esri_url)
 
         # WFS GetFeature
